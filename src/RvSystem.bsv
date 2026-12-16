@@ -14,6 +14,9 @@ interface SystemIfc;
   (* always_ready, always_enabled *) method Action setExternalInterrupt(Bool set);
   (* always_ready, always_enabled *) method Action setSoftwareInterrupt(Bool set);
   (* always_ready, always_enabled *) method Action setTimerInterrupt(Bool set);
+
+  method Bit#(3) frm;
+  method Action setFFlags(Bit#(5) fflags);
 endinterface
 
 (* synthesize *)
@@ -32,6 +35,7 @@ module mkSystemUnit#(Bit#(32) hart) (SystemIfc);
   let statusCsr <- mkStatusCsr;
   let delegCsr <- mkDelegCsr;
   let satpCsr <- mkSatpCsr;
+  let floatCsr <- mkFloatCsr;
 
   let csrs <- mkCsrUnit(List::concat(lst(
     cycleCsr,
@@ -42,6 +46,7 @@ module mkSystemUnit#(Bit#(32) hart) (SystemIfc);
     enableCsr.csrs,
     statusCsr.csrs,
     delegCsr.csrs,
+    floatCsr.csrs,
     scratchCsr
   )));
 
@@ -203,4 +208,7 @@ module mkSystemUnit#(Bit#(32) hart) (SystemIfc);
   method Action setTimerInterrupt(Bool en) = pendingCsr.mtip._write(pack(en));
   method Action setSoftwareInterrupt(Bool en) = pendingCsr.msip._write(pack(en));
   method Action setExternalInterrupt(Bool en) = pendingCsr.meip._write(pack(en));
+
+  method frm = floatCsr.frm;
+  method setFFlags = floatCsr.setFFlags;
 endmodule

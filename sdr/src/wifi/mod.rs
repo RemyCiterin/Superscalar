@@ -1,86 +1,104 @@
+pub mod fft;
+pub mod equalisation;
+pub mod synchronisation;
+pub mod interleaving;
+pub mod mapping;
+
+pub const BPSK: usize = 1;
+pub const QPSK: usize = 2;
+pub const QAM16: usize = 4;
+pub const QAM64: usize = 6;
+
+pub const RATE_6MBPS: usize = 0b1011;
+pub const RATE_9MBPS: usize = 0b1111;
+pub const RATE_12MBPS: usize = 0b1010;
+pub const RATE_18MBPS: usize = 0b1110;
+pub const RATE_24MBPS: usize = 0b1001;
+pub const RATE_36MBPS: usize = 0b1101;
+pub const RATE_48MBPS: usize = 0b1000;
+pub const RATE_54MBPS: usize = 0b1100;
+
+pub const PUNCTURING_1_2: usize = 6;
+pub const PUNCTURING_2_3: usize = 8;
+pub const PUNCTURING_3_4: usize = 9;
+
+pub const PILOT_WIDTH: usize = 127;
+pub const PILOT_RESET: u128 = 0xe275a0abd218d4cf928b9bbf6cb08f;
+
+pub fn puntcuring_from_rate(rate: usize) -> usize {
+    if rate == RATE_6MBPS { return PUNCTURING_1_2; }
+    if rate == RATE_9MBPS { return PUNCTURING_3_4; }
+    if rate == RATE_12MBPS { return PUNCTURING_1_2; }
+    if rate == RATE_18MBPS { return PUNCTURING_3_4; }
+    if rate == RATE_24MBPS { return PUNCTURING_1_2; }
+    if rate == RATE_36MBPS { return PUNCTURING_3_4; }
+    if rate == RATE_48MBPS { return PUNCTURING_2_3; }
+    if rate == RATE_54MBPS { return PUNCTURING_3_4; }
+    return 0;
+}
+
+pub fn modulation_from_rate(rate: usize) -> usize {
+    if rate == RATE_6MBPS { return BPSK; }
+    if rate == RATE_9MBPS { return BPSK; }
+    if rate == RATE_12MBPS { return QPSK; }
+    if rate == RATE_18MBPS { return QPSK; }
+    if rate == RATE_24MBPS { return QAM16; }
+    if rate == RATE_36MBPS { return QAM16; }
+    if rate == RATE_48MBPS { return QAM64; }
+    if rate == RATE_54MBPS { return QAM64; }
+    return 0;
+}
+
+pub fn coded_bits_per_subcarier(rate: usize) -> usize {
+    return modulation_from_rate(rate);
+}
+
+pub fn coded_bits_per_ofdm(rate: usize) -> usize {
+    return 48 * coded_bits_per_subcarier(rate);
+}
+
+pub fn data_bits_per_ofdm(rate: usize) -> usize {
+    return (coded_bits_per_ofdm(rate) * puntcuring_from_rate(rate)) / 12;
+}
+
+pub fn puncturing_mask(puncturing: usize) -> (usize, usize) {
+    if puncturing == PUNCTURING_1_2 { return (0b11111111, 0b11111111); }
+    if puncturing == PUNCTURING_2_3 { return (0b111111, 0b010101); }
+    return (0b011011011, 0b101101101);
+}
+
 use crate::fixed::*;
-
-
-pub static TWIDDLE_FACTORS: [(i32, i32); 64] = [
-    (65536,0),(65220,-6423),(64276,-12785),(62714,-19024),
-    (60547,-25079),(57797,-30893),(54491,-36409),(50660,-41575),
-    (46340,-46340),(41575,-50660),(36409,-54491),(30893,-57797),
-    (25079,-60547),(19024,-62714),(12785,-64276),(6423,-65220),
-    (0,-65536),(-6423,-65220),(-12785,-64276),(-19024,-62714),
-    (-25079,-60547),(-30893,-57797),(-36409,-54491),(-41575,-50660),
-    (-46340,-46340),(-50660,-41575),(-54491,-36409),(-57797,-30893),
-    (-60547,-25079),(-62714,-19024),(-64276,-12785),(-65220,-6423),
-    (-65536,0),(-65220,6423),(-64276,12785),(-62714,19024),
-    (-60547,25079),(-57797,30893),(-54491,36409),(-50660,41575),
-    (-46340,46340),(-41575,50660),(-36409,54491),(-30893,57797),
-    (-25079,60547),(-19024,62714),(-12785,64276),(-6423,65220),
-    (0,65536),(6423,65220),(12785,64276),(19024,62714),
-    (25079,60547),(30893,57797),(36409,54491),(41575,50660),
-    (46340,46340),(50660,41575),(54491,36409),(57797,30893),
-    (60547,25079),(62714,19024),(64276,12785),(65220,6423),
-];
-
-/// Compute the `k`-th twiddle factor of basis `n`, with `n` a power of two less than 64.
-pub fn twiddle_factor64(mut k: usize, n: usize) -> (fixed32, fixed32) {
-    assert!(n & (n-1) == 0);
-    assert!(n <= 64);
-
-    k = (k * (64 / n)) % 64;
-    let (rel_i32, img_i32) = TWIDDLE_FACTORS[k];
-    let rel: fixed32 = fixed32::from_raw(rel_i32);
-    let img: fixed32 = fixed32::from_raw(img_i32);
-    return (rel, img);
+pub fn gen_long_sequence() -> [complex32; 64] {
+    let x = complex32::new(ONE,ZERO);
+    let z = complex32::new(ZERO,ZERO);
+    return [
+      z,x,-x,-x,x,x,-x,x,-x,x,-x,-x,-x,-x,-x,x,
+      x,-x,-x,x,-x,x,-x,x,x,x,x,z,z,z,z,z,
+      z,z,z,z,z,z,x,x,-x,-x,x,x,-x,x,-x,x,
+      x,x,x,x,x,-x,-x,x,x,-x,x,-x,x,x,x,x,
+    ];
 }
 
-/// Reverse the bits of an integer
-pub fn bit_reverse(mut x: usize, log2n: usize) -> usize {
-    let mut ret = 0;
-
-    for _ in 0..log2n {
-        ret = (ret << 1) | (x & 1);
-        x = x >> 1;
-    }
-
-    ret
-}
-
-/// Compute an FFT in basis 64, the inputs represents complex numbers to be processed
-pub fn fft64(input: &[(fixed32, fixed32); 64]) -> [(fixed32, fixed32); 64] {
-    let mut output: [(fixed32, fixed32); 64] = [(ZERO, ZERO); 64];
-    for i in 0..64 { output[i] = input[i]; }
+pub fn gen_sort_sequence() -> [complex32; 64] {
+    let mut ret = [complex32::new(ZERO,ZERO); 64];
+    let r = complex32::new(ONE,ZERO);
+    let j = complex32::new(ZERO,ONE);
+    ret[64-24] = r + j;
+    ret[64-20] = -r + j;
+    ret[64-16] = -r - j;
+    ret[64-12] = r - j;
+    ret[64-8] = -r - j;
+    ret[64-4] = r - j;
+    ret[4] = r - j;
+    ret[8] = -r - j;
+    ret[12] = r - j;
+    ret[16] = -r - j;
+    ret[20] = -r + j;
+    ret[24] = r + j;
 
     for i in 0..64 {
-        let j = bit_reverse(i, 6);
-
-        if i < j {
-            output.swap(i, j);
-        }
+        ret[i] *= complex32::new(fixed32::from(1.472), ZERO);
     }
 
-    for stage in 1..7 {
-        let m = 1 << stage;
-        let half_m = m >> 1;
-
-        for kdm in 0..64/m {
-            let k = kdm * m;
-
-            for j in 0..half_m {
-                let t = k+j;
-                let u = t+half_m;
-                let (a, b) = twiddle_factor64(j, m);
-                let (c, d) = output[u];
-                let (e, f) = output[t];
-
-                let rel = a*c - b*d;
-                let img = a*d + b*c;
-                output[u] = (e - rel, f - img);
-                output[t] = (e + rel, f + img);
-            }
-        }
-    }
-
-    output
+    return ret;
 }
-
-
-

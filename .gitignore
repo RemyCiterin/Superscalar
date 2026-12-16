@@ -16,3 +16,5 @@ sdr/target
 sdr/firmware.asm
 csdr/build
 testbench/*.o
+c/build
+src/simulation.o

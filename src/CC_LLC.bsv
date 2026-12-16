@@ -10,15 +10,16 @@ import Fifo :: *;
 import CachePipe :: *;
 
 // Define the parameter of the inclusive last level cache
-typedef 256 LineW;  // Width (in bits) of one cache line
-typedef 256 Sets;   // Number of "set"
-typedef 8 Ways;     // Number of element per "set"
-typedef 8 TQ_SIZE;  // Maximum number of concurent requests
-typedef 32 AddrW;   // Width (in bits) of the tilelink "address" field
-typedef 8 SourceW;  // Width (in bits) of the tilelink "source" field
-typedef 8 SinkW;    // Width (in bits) of the tilelink "sink" field
-typedef 8 SizeW;    // Width (in bits) of the tilelink "size" field
-typedef 4 NCache;   // Number of higher level caches to track
+typedef 256 LineW;        // Width (in bits) of one cache line
+typedef 256 Sets;         // Number of "set"
+typedef 8 Ways;           // Number of element per "set"
+typedef 8 TQ_SIZE;        // Maximum number of concurent requests
+typedef 32 AddrW;         // Width (in bits) of the tilelink "address" field
+typedef 8 SourceW;        // Width (in bits) of the tilelink "source" field
+typedef 8 SinkW;          // Width (in bits) of the tilelink "sink" field
+typedef 8 SizeW;          // Width (in bits) of the tilelink "size" field
+typedef 4 NCache;         // Number of higher level caches to track
+typedef 4 SourcesPerCache;// Maximum number of sources per cache
 
 Bool debug = False;
 
@@ -68,7 +69,7 @@ typedef struct {
 } CachePayload deriving(Bits);
 
 (* synthesize *)
-module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
+module mkLLC#(Vector#(NCache, Vector#(SourcesPerCache, Bit#(SourceW))) sources) (LLC);
   ///////////////////////////////////////////////////////////////////////////////////////
   // Slave bus interface (from compute units)
   ///////////////////////////////////////////////////////////////////////////////////////
@@ -105,7 +106,7 @@ module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
       size: fromInteger(valueof(TLog#(TDiv#(LineW,8)))),
       opcode: probeOpcode.sub(tr),
       address: probeAddr.sub(tr),
-      source: sources[id]
+      source: sources[id][0]
     });
 
     if (debug) begin
@@ -113,7 +114,7 @@ module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
         size: fromInteger(valueof(TLog#(TDiv#(LineW,8)))),
         opcode: probeOpcode.sub(tr),
         address: probeAddr.sub(tr),
-        source: sources[id]
+        source: sources[id][0]
       })));
     end
   endrule
@@ -301,7 +302,8 @@ module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
 
     if (reduce != TtoT) payload.exclusive = False;
 
-    for (Integer i=0; i < valueof(NCache); i = i + 1) if (sources[i] == request.source) begin
+    for (Integer i=0; i < valueof(NCache); i = i + 1)
+    if (Vector::elem(request.source, sources[i])) begin
       if (reduce == TtoN || reduce == BtoN || reduce == NtoN) payload.owners[i] = 0;
       id = fromInteger(i);
     end
@@ -334,7 +336,8 @@ module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
     Physical refillPhys =  Physical{tag: phys.tag, set: phys.set, offset: 0};
 
     CacheOH other_owners = pipeline.data.owners;
-    for (Integer i=0; i < valueof(NCache); i = i + 1) if (sources[i] == request.source) begin
+    for (Integer i=0; i < valueof(NCache); i = i + 1)
+    if (Vector::elem(request.source, sources[i])) begin
       other_owners[i] = 0;
     end
 
@@ -463,7 +466,7 @@ module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
           payload.exclusive = other_owners == 0;
 
           for (Integer i=0; i < valueof(NCache); i = i + 1) begin
-            if (sources[i] == request.source) payload.owners[i] = 1;
+            if (Vector::elem(request.source, sources[i])) payload.owners[i] = 1;
           end
 
           transactions.startGrant(pipeline.transaction);
@@ -481,7 +484,7 @@ module mkLLC#(Vector#(NCache, Bit#(SourceW)) sources) (LLC);
           payload.exclusive = other_owners == 0;
 
           for (Integer i=0; i < valueof(NCache); i = i + 1) begin
-            if (sources[i] == request.source) payload.owners[i] = 1;
+            if (Vector::elem(request.source, sources[i])) payload.owners[i] = 1;
           end
 
           transactions.startGrant(pipeline.transaction);

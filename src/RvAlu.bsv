@@ -76,6 +76,7 @@ module mkAlu#(Bool multiplication, Bool division, Bool branch) (AluIfc);
         forward: Invalid,
         pc: request.pc+4,
         exception: False,
+        fflags: Invalid,
         flush: False,
         cause: ?,
         tval: ?
@@ -86,6 +87,7 @@ module mkAlu#(Bool multiplication, Bool division, Bool branch) (AluIfc);
         forward: Invalid,
         pc: request.pc+4,
         exception: False,
+        fflags: Invalid,
         flush: False,
         cause: ?,
         tval: ?
@@ -96,6 +98,7 @@ module mkAlu#(Bool multiplication, Bool division, Bool branch) (AluIfc);
         forward: Invalid,
         pc: request.pc+4,
         exception: False,
+        fflags: Invalid,
         flush: False,
         cause: ?,
         tval: ?
@@ -105,20 +108,50 @@ module mkAlu#(Bool multiplication, Bool division, Bool branch) (AluIfc);
 endmodule
 
 typedef struct {
+  // Program counter of the next instruction
   Bit#(32) pc;
+
+  // Value to be written in the destination register
   Bit#(32) rd;
+
+  // Do the instruction generate an exception
   Bool exception;
+
+  // Cause of an exception (page fault, undefined instruction...)
   CauseException cause;
+
+  // Value associated with an error (the address for a page fault...)
   Bit#(32) tval;
+
+  // Do the pipeline need to be flushed?
   Bool flush;
+
+  // Floating point overflow flags
+  Maybe#(Bit#(5)) fflags;
+
+  // Same as result but can be used immediatly by other instructions (may generate longer critical
+  // paths)
   Maybe#(Bit#(32)) forward;
 } AluResponse deriving(Bits);
 
 typedef struct {
+  // Program counter
   Bit#(32) pc;
+
+  // First operand value
   Bit#(32) rs1;
+
+  // Second operand value
   Bit#(32) rs2;
+
+  // Third operand value (for fused-multiply-add floating-point operations)
+  Bit#(32) rs3;
+
+  // Decoded instruction
   RvInstr instr;
+
+  // Floating point rounding mode
+  Bit#(3) frm;
 } AluRequest deriving(Bits);
 
 function AluResponse execAlu(AluRequest req, Bool branch);
@@ -195,6 +228,7 @@ function AluResponse execAlu(AluRequest req, Bool branch);
     cause: InstructionAddressMisaligned,
     exception: nextPc[1:0] != 0,
     forward: rd_fwd,
+    fflags: Invalid,
     flush: False,
     tval: nextPc,
     pc: nextPc,

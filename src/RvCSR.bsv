@@ -245,7 +245,7 @@ module mkCsrUnit#(List#(CsrIfc) csrs) (CsrUnitIfc);
     value = csrs[i].read();
   end
 
-  Bit#(32) operand = instr.csrI ? zeroExtend(instr.rs1) : request.rs1;
+  Bit#(32) operand = instr.csrI ? zeroExtend(instr.rs1.addr) : request.rs1;
 
   Bit#(32) val = case (opcode) matches
     Csrrc : value & ~operand;
@@ -269,6 +269,7 @@ module mkCsrUnit#(List#(CsrIfc) csrs) (CsrUnitIfc);
       pc: request.pc + 4,
       exception: !legal,
       forward: Invalid,
+      fflags: Invalid,
       tval: instr.raw,
       flush: doWrite,
       rd: value
@@ -621,4 +622,25 @@ module mkSatpCsr(SatpCsrIfc);
 
   interface satp = satp_reg;
   interface csrs = lst(regCsr(asReg(satp_reg32), 'h180));
+endmodule
+
+interface FloatCsrIfc;
+  method Reg#(Bit#(3)) frm;
+  interface List#(CsrIfc) csrs;
+  method Action setFFlags(Bit#(5) fflags);
+endinterface
+
+module mkFloatCsr(FloatCsrIfc);
+  Reg#(Bit#(3)) frm_reg <- mkConfigReg(0);
+  Reg#(Bit#(5)) fflags_reg <- mkReg(0);
+
+  let register = concatReg(
+    asReg(fflags_reg),
+    asReg(frm_reg),
+    `ZERO_REG(24)
+  );
+
+  method frm = frm_reg;
+  interface csrs = lst(regCsr(asReg(register), 'h003));
+  method Action setFFlags(Bit#(5) fflags) = noAction;
 endmodule

@@ -3,16 +3,24 @@ import Vector :: *;
 
 typedef Bit#(8) Epoch;
 
-typedef 1 SupLogSize;
+typedef 0 SupLogSize;
 
 typedef TExp#(SupLogSize) SupSize;
 typedef Vector#(SupSize, t) Super#(type t);
 Integer supLogSize = valueOf(SupLogSize);
 Integer supSize = valueOf(SupSize);
 
-typedef Bit#(5) ArchReg;
+typedef struct {
+  Bool float;
+  Bit#(5) addr;
+} ArchReg deriving(Bits, Eq, FShow);
 
 ArchReg archZero = 0;
+
+instance Literal#(ArchReg);
+  function ArchReg fromInteger(Integer n) = unpack(fromInteger(n));
+  function Bool inLiteralRange(ArchReg _, Integer n) = 0 <= n && n < 32;
+endinstance
 
 typedef Bit#(7) Opcode;
 typedef Bit#(7) Funct7;
@@ -113,7 +121,33 @@ typedef enum {
   Amomax,
   Amominu,
   Amomaxu,
-  Amoswap
+  Amoswap,
+
+  // Float extension (memory operations reuse Load and Store opcodes)
+  Fadd_s,   // rd = rs1 + rs2
+  Fsub_s,   // rd = rs1 - rs2
+  Fmul_s,   // rd = rs1 * rs2
+  Fdiv_s,   // rd = rs1 / rs2
+  Fle_s,    // rd = rs1 <= rs2 ? 1 : 0
+  Flt_s,    // rd = rs1 < rs2 ? 1 : 0
+  Feq_s,    // rd = rs1 == rs2 ? 1 : 0
+  Fmin_s,   // rd = min(rs1, rs2)
+  Fmax_s,   // rd = max(rs1, rs2)
+  Fsgnj_s,  // rd = abs(rs1) * sign(rs2)
+  Fsgnjn_s, // rd = abs(rs1) * -sign(rs2)
+  Fsgnjx_s, // rd = rs1 * sign(rs2)
+  Fsqrt_s,  // rd = sqrt(rs1)
+  Fcvt_w_s, // rd = (int32_t) rs1
+  Fcvt_wu_s,// rd = (uint32_t) rs1
+  Fcvt_s_w, // rd = (float) rs1
+  Fcvt_s_wu,// rd = (float) rs1
+  Fclass_s, // rd = class(rs1)
+  Fmv_x_w,  // rd = *((int*)&rs1)
+  Fmv_w_x,  // rd = *((float*)&rs1)
+  Fmadd_s,  // rd = rs1 * rs2 + rs3
+  Fmsub_s,  // rd = rs1 * rs2 - rs3
+  Fnmsub_s, // rd = -(rs1 * rs2 - rs3)
+  Fnmadd_s  // rd = -(rs1 * rs2 + rs3)
 } Operation deriving(Bits, FShow, Eq);
 
 typedef Bit#(12) CsrId;
@@ -124,12 +158,14 @@ typedef struct {
   ArchReg rd;
   ArchReg rs1;
   ArchReg rs2;
+  ArchReg rs3;
   Bit#(32) imm;
   Bool immValid;
   Bool isAcquire;
   Bool isRelease;
   AccessWidth accessWidth;
   Bool isUnsigned;
+  Bool isFpu;
   Bool isMemAccess;
   CsrId csr;
   Bool csrI;
@@ -137,21 +173,24 @@ typedef struct {
 } RvInstr deriving(Bits, FShow);
 
 function RvInstr decodeRvInstr(Bit#(32) data);
+  ArchReg rs1 = ArchReg{addr: data[19:15], float:False};
+  ArchReg rs2 = ArchReg{addr: data[24:20], float:False};
+  ArchReg rs3 = ArchReg{addr: data[31:27], float:False};
+  ArchReg rd = ArchReg{addr: data[11:7], float:False};
   Operation operation = Err;
-  ArchReg rs1 = data[19:15];
-  ArchReg rs2 = data[24:20];
   Bool isMemAccess = False;
-  ArchReg rd = data[11:7];
   Bool isAcquire = False;
   Bool isRelease = False;
   Bit#(32) imm = ?;
 
   Bit#(3) funct3 = data[14:12];
   Bit#(7) funct7 = data[31:25];
+  Bit#(2) funct2 = data[26:25];
 
   Bit#(7) opcode = data[6:0];
 
   let itype = case (opcode) matches
+    7'b0000111 : True; // Float extension (loads)
     7'b0001111 : True;
     7'b0000011 : True;
     7'b0010011 : True;
@@ -166,16 +205,36 @@ function RvInstr decodeRvInstr(Bit#(32) data);
     .* : False;
   endcase;
 
-  let rtype = opcode == 7'b0110011 || opcode == 7'b0101111 || opcode == 7'b0001011;
-  let stype = opcode == 7'b0100011;
+  let r4type = case (opcode) matches
+    7'b1000011 : True;// MADD
+    7'b1000111 : True;// MSUB
+    7'b1001011 : True;// NMSUB
+    7'b1001111 : True;// NMADD
+    .* : False;
+  endcase;
+
+  let rtype = case (opcode) matches
+    7'b1010011 : True; // Float extension
+    7'b0110011 : True;
+    7'b0101111 : True;
+    7'b0001011 : True;
+    .* : False;
+  endcase;
+
+  let stype = case (opcode) matches
+    7'b0100111 : True; // Float extension
+    7'b0100011 : True;
+    .* : False;
+  endcase;
+
   let jtype = opcode == 7'b1101111;
   let btype = opcode == 7'b1100011;
 
   if (itype) begin
     imm = signExtend(data[31:20]);
 
-    operation = case (tuple4(opcode, funct7, funct3, rs2)) matches
-      {7'b1110011, 7'b0010001, 3'b000, .*} : rd == 0 ? SfenceVma : Err;
+    operation = case (tuple4(opcode, funct7, funct3, rs2.addr)) matches
+      {7'b1110011, 7'b0010001, 3'b000, .*} : rd == archZero ? SfenceVma : Err;
       {7'b1110011, 7'b0011000, 3'b000, 5'b00010} : Mret;
       {7'b1110011, 7'b0001000, 3'b000, 5'b00010} : Sret;
       {7'b1110011, 7'b0000000, 3'b000, 5'b00000} : Ecall;
@@ -207,18 +266,35 @@ function RvInstr decodeRvInstr(Bit#(32) data);
       {7'b0010011, 7'b0100000, 3'b101, .*} : Sra;
       {7'b0000011, .*, .*} :
         funct3[1:0] == 'b11 || funct3 == 3'b110 ? Err : Load;
-      {7'b0001111, .*, 3'b000, .*} : rd == 0 ? Fence : Err;
+      {7'b0001111, .*, 3'b000, .*} : rd == archZero ? Fence : Err;
       {7'b0001111, 7'b0000000, 3'b001, 5'b00000} : FenceI;
+      {7'b0000111, .*, 'b010, .*} : Load;
       .* : Err;
     endcase;
 
     if (operation == Load || operation == Fence) isMemAccess = True;
+    if (opcode == 7'b0000111) rd.float = True;
 
-    if (operation != SfenceVma) rs2 = 0;
+    if (operation != SfenceVma) rs2 = archZero;
     let nullRd =
       operation == Mret || operation == Sret || operation == Ebreak ||
       operation == Ecall || operation == Wfi || operation == FenceI;
     if (nullRd) rd = archZero;
+  end
+
+  if (r4type) begin
+    operation = case (tuple2(funct2, opcode)) matches
+      {0, 7'b1000011} : Fmadd_s;
+      {0, 7'b1000111} : Fmsub_s;
+      {0, 7'b1001011} : Fnmsub_s;
+      {0, 7'b1001111} : Fnmadd_s;
+      .* : Err;
+    endcase;
+
+    rd.float = True;
+    rs1.float = True;
+    rs2.float = True;
+    rs3.float = True;
   end
 
   if (stype) begin
@@ -226,6 +302,10 @@ function RvInstr decodeRvInstr(Bit#(32) data);
     isMemAccess = True;
     imm = signExtend({data[31:25], data[11:7]});
     operation = funct3[2] == 1 || funct3[1:0] == 'b11 ? Err : Store;
+    if (opcode == 7'b0100111 && funct3 == 3'b010) begin
+      operation = Store;
+      rs2.float = True;
+    end
   end
 
   if (btype) begin
@@ -256,7 +336,7 @@ function RvInstr decodeRvInstr(Bit#(32) data);
 
   if (rtype) begin
     operation = case (tuple3(opcode, funct7, funct3)) matches
-      {7'b0110011, 7'b0000100, 3'b100} : rs2 == 0 ? Zexth : Err;
+      {7'b0110011, 7'b0000100, 3'b100} : rs2 == archZero ? Zexth : Err;
       {7'b0110011, 7'b0110000, 3'b001} : Rol;
       {7'b0110011, 7'b0110000, 3'b101} : Ror;
       {7'b0110011, 7'b0000101, 3'b110} : Max;
@@ -293,13 +373,64 @@ function RvInstr decodeRvInstr(Bit#(32) data);
       .* : Err;
     endcase;
 
+    if (opcode == 7'b1010011) begin // Float extension
+      operation =  case (tuple3(funct7, rs2.addr, funct3)) matches
+        {7'b0000000, .*, .*} : Fadd_s;
+        {7'b0000100, .*, .*} : Fsub_s;
+        {7'b0001000, .*, .*} : Fmul_s;
+        {7'b0001100, .*, .*} : Fdiv_s;
+        {7'b1010000, .*, 3'b000} : Fle_s;
+        {7'b1010000, .*, 3'b001} : Flt_s;
+        {7'b1010000, .*, 3'b010} : Feq_s;
+        {7'b0010100, .*, 3'b000} : Fmin_s;
+        {7'b0010100, .*, 3'b001} : Fmax_s;
+        {7'b0010000, .*, 3'b000} : Fsgnj_s;
+        {7'b0010000, .*, 3'b001} : Fsgnjn_s;
+        {7'b0010000, .*, 3'b010} : Fsgnjx_s;
+        {7'b0101100, 5'b00000, .*} : Fsqrt_s;
+        {7'b1100000, 5'b00000, .*} : Fcvt_w_s;
+        {7'b1100000, 5'b00001, .*} : Fcvt_wu_s;
+        {7'b1101000, 5'b00000, .*} : Fcvt_s_w;
+        {7'b1101000, 5'b00001, .*} : Fcvt_s_wu;
+        {7'b1110000, 5'b00001, 3'b000} : Fclass_s;
+        {7'b1110000, 5'b00000, 3'b000} : Fmv_x_w;
+        {7'b1111000, 5'b00000, 3'b000} : Fmv_w_x;
+        .* : Err;
+      endcase;
+
+      rs2.float = True;
+      if (operation == Fsqrt_s) rs2 = archZero;
+      if (operation == Fcvt_s_w || operation == Fcvt_s_wu) rs2 = archZero;
+      if (operation == Fcvt_w_s || operation == Fcvt_wu_s) rs2 = archZero;
+      if (operation == Fmv_w_x || operation == Fmv_w_x) rs2 = archZero;
+      if (operation == Fclass_s) rs2 = archZero;
+
+      rs1.float = case (operation) matches
+        Fcvt_s_wu : False;
+        Fcvt_s_w : False;
+        Fmv_w_x : False;
+        .* : True;
+      endcase;
+
+      rd.float = case (operation) matches
+        Fcvt_wu_s : False;
+        Fclass_s : False;
+        Fcvt_w_s : False;
+        Fmv_x_w : False;
+        Feq_s : False;
+        Flt_s : False;
+        Fle_s : False;
+        .* : True;
+      endcase;
+    end
+
     if (opcode == 7'b0101111) begin // Sc/Lr/Amo
       imm = 0;
       isMemAccess = True;
       isAcquire = funct7[1] == 1;
       isRelease = funct7[0] == 1;
       operation = case (tuple2(funct7[6:2], funct3)) matches
-        {5'b00010, 3'b010} : rs2 == 0 ? Loadr : Err;
+        {5'b00010, 3'b010} : rs2 == archZero ? Loadr : Err;
         {5'b00011, 3'b010} : Storec;
         {5'b00001, 3'b010} : Amoswap;
         {5'b00000, 3'b010} : Amoadd;
@@ -315,17 +446,21 @@ function RvInstr decodeRvInstr(Bit#(32) data);
     end
   end
 
-  if (operation == And && rtype && rs2 == 0) operation = Move;
+  if (operation == And && rtype && rs2 == archZero) operation = Move;
+  if (operation == Xor && rtype && rs2 == archZero) operation = Move;
+  if (operation == Or && rtype && rs2 == archZero) operation = Move;
   if (operation == Add && itype && imm == 0) operation = Move;
-  if (operation == Xor && rtype && rs2 == 0) operation = Move;
   if (operation == Xor && itype && imm == 0) operation = Move;
-  if (operation == Or && rtype && rs2 == 0) operation = Move;
   if (operation == Or && itype && imm == 0) operation = Move;
+
+  // rs3 is only valid for float pecial encoding format R4
+  if (!r4type) rs3 = archZero;
 
   return RvInstr{
     rd: rd,
     rs1: rs1,
     rs2: rs2,
+    rs3: rs3,
     imm: imm,
     raw: data,
     csr: imm[11:0],
@@ -341,7 +476,9 @@ function RvInstr decodeRvInstr(Bit#(32) data);
       operation == Csrrc || operation == Csrrs || operation == Csrrw ||
       operation == Mret || operation == Sret || operation == FenceI ||
       operation == Ecall || operation == Ebreak || operation == Wfi ||
-      operation == SfenceVma
+      operation == SfenceVma,
+    isFpu:
+      (rs1.float || rs2.float || rs3.float || rd.float) && operation != Load && operation != Store
   };
 endfunction
 
@@ -354,7 +491,16 @@ function Fmt showReg(ArchReg arch);
     "s9", "s10", "s11", "t3", "t4", "t5", "t6"
   };
 
-  return $format(integers[arch]);
+  String fpoints[32] = {
+    "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7",
+    "fs0", "fs1",
+    "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7",
+    "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11",
+    "ft8", "ft9", "ft10", "ft11"
+  };
+
+  if (arch.float) $format(fpoints[arch.addr]);
+  else return $format(integers[arch.addr]);
 endfunction
 
 function Action displayRvInstr(RvInstr instr);

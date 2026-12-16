@@ -102,7 +102,7 @@ module mkMemSys(SystemIfc);
   BRAM_PORT_BE#(Bit#(32), Bit#(256), 32) dmem <-
     mkBRAMCore1BE(memSize, False);
   TLSlave#(32, 256, 8, 8, 8) dslave <- mkTLBram('h80000000, fromInteger(memSize), dmem);
-  let llc <- mkLLC(vec(0, 1, 2, 3));
+  let llc <- mkLLC(vec(vec(0,0,0,0), vec(1,1,1,1), vec(2,2,2,2), vec(3,3,3,3)));
   mkConnection(llc.master, dslave);
 
   Reg#(AddrMap) amap <- mkRegU;

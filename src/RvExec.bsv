@@ -31,6 +31,7 @@ interface ExecStage2;
   (* always_ready *) method Maybe#(Bit#(32)) forward;
 
   (* always_ready *) method CauseException cause;
+  (* always_ready *) method Maybe#(Bit#(5)) fflags;
   (* always_ready *) method Bit#(32) nextPc;
   (* always_ready *) method Bool exception;
   (* always_ready *) method Bool flush;
@@ -53,6 +54,37 @@ interface ExecIfc#(numeric type numFwd);
   interface ExecStage2 exec2;
   interface ExecStage3 exec3;
 endinterface
+
+(* synthesize *)
+module mkDummyExecUnit(ExecIfc#(0));
+  method Action enter(AluRequest alu, Bool rdy1, Bool rdy2) = noAction();
+  method canEnter = True;
+
+  interface ExecStage1 exec1;
+    method Maybe#(Bit#(32)) forward = Invalid;
+    method Action wakeupRs1(Bit#(32) value) = noAction;
+    method Action wakeupRs2(Bit#(32) value) = noAction;
+    method Action deq = noAction;
+    method Bool valid = True;
+  endinterface
+
+  interface ExecStage2 exec2;
+    method Maybe#(Bit#(32)) forward = Invalid;
+    method Action deq(Bool keep) = noAction;
+    method Maybe#(Bit#(5)) fflags = ?;
+    method CauseException cause = ?;
+    method Bit#(32) nextPc = ?;
+    method Bool exception = ?;
+    method Bool valid = True;
+    method Bool flush = ?;
+  endinterface
+
+  interface ExecStage3 exec3;
+    method Action deq = noAction;
+    method Bit#(32) result = ?;
+    method Bool valid = True;
+  endinterface
+endmodule
 
 (* synthesize *)
 module mkExecAlu#(Bool lateAlu) (ExecIfc#(1));
@@ -115,6 +147,7 @@ module mkExecAlu#(Bool lateAlu) (ExecIfc#(1));
     method valid = valid2[0] && !valid3[1];
     method forward = valid2[0] ? Valid(response2.rd) : Invalid;
     method exception = response2.exception;
+    method fflags = response2.fflags;
     method cause = response2.cause;
     method flush = response2.flush;
     method nextPc = response2.pc;
@@ -246,6 +279,7 @@ module mkLsu#(Bit#(8) cacheSource, Bit#(8) mmioSource) (LsuIfc);
       method flush = False;
       method cause = cause2;
       method nextPc = pc2 + 4;
+      method fflags = Invalid;
       method exception = exception2;
 
       method Action deq(Bool commit) if (cache.valid && mmio.canEnq && !valid3[1]);

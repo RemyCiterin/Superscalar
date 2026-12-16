@@ -19,6 +19,8 @@ import RvCSR :: *;
 import UART :: *;
 import Fifo :: *;
 
+import RvFpu::*;
+
 import Connectable :: *;
 import TLTypes :: *;
 import TLBram :: *;
@@ -60,7 +62,8 @@ typedef struct {
 module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_source) (CpuIfc);
   Bool debug = False;
   Bool logTrace = False;
-  Bool useLateIssue = True;
+  Bool supportFloat = True;
+  Bool useLateIssue = False;
   Bool useForwarding = True;
   Bool useMoveForwarding = False;
 
@@ -90,8 +93,8 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
   ////////////////////////////////////////////////////////////////////////////
   // Register file definition (2*n read ports, and n write ports)
   ////////////////////////////////////////////////////////////////////////////
-  MultiRF#(TMul#(2, SupSize), SupSize, ArchReg, Bit#(32))
-    regFile <- mkForwardMultiRF(0, 31);
+  MultiRF#(TMul#(3, SupSize), SupSize, ArchReg, Bit#(32))
+    regFile <- mkForwardMultiRF(0, supportFloat ? 63 : 31);
 
   ////////////////////////////////////////////////////////////////////////////
   // Epoch: every instruction with an epoch different than the current counter
@@ -124,6 +127,10 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
   let uart = lsu_ifc.transmit;
   let lsu = lsu_ifc.exec;
 
+  ExecIfc#(0) fpu;
+  if (supportFloat) fpu <- mkFpu;
+  else fpu <- mkDummyExecUnit;
+
   ////////////////////////////////////////////////////////////////////////////
   // Scoreboard/bypass logic: ensure that an instruction can't start without
   // knowing it's operands, and propagate operands from the last stages of the
@@ -151,6 +158,8 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
       if (instr.isSystem) result = Valid(csrExec3);
       else if (instr.isMemAccess)
         result = lsu.exec3.valid ? Valid(lsu.exec3.result) : Invalid;
+      else if (supportFloat && instr.isFpu)
+        result = fpu.exec3.valid ? Valid(fpu.exec3.result) : Invalid;
       else result = alu[i].exec3.valid ? Valid(alu[i].exec3.result) : Invalid;
 
       scoreboard[i].wset(tuple2(rd, result));
@@ -170,6 +179,7 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
 
       if (instr.isSystem) result = Invalid;
       else if (instr.isMemAccess) result = lsu.exec2.forward;
+      else if (supportFloat && instr.isFpu) result = fpu.exec2.forward;
       else result = alu[i].exec2.forward;
 
       scoreboard[supSize+i].wset(tuple2(rd, result));
@@ -189,6 +199,7 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
 
       if (instr.isSystem) result = Invalid;
       else if (instr.isMemAccess) result = lsu.exec1.forward;
+      else if (supportFloat && instr.isFpu) result = fpu.exec1.forward;
       else result = alu[i].exec1.forward;
 
       scoreboard[2*supSize+i].wset(tuple2(rd, result));
@@ -227,7 +238,16 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
   endrule
 
   rule decode2buffer;
-    let data <- decode.get;
+    Bundle data <- decode.get;
+    if (!supportFloat) begin
+      for (Integer i=0; i < supSize; i = i + 1) begin
+        if (data.instr[i].rs1.float) data.exception[i] = True;
+        if (data.instr[i].rs2.float) data.exception[i] = True;
+        if (data.instr[i].rs3.float) data.exception[i] = True;
+        if (data.instr[i].rd.float) data.exception[i] = True;
+        if (data.instr[i].isFpu) data.exception[i] = True;
+      end
+    end
     dispatchBuffer.put(data);
 
     if (logTrace) $fdisplay(trace_file, "C=%d", cycle);
@@ -244,6 +264,7 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
     Bool stop = False;
     Bool useMem = False;
     Bool useSys = False;
+    Bool useFpu = False;
     Super#(Bool) consumed = replicate(False);
 
     for (Integer i=0; i < supSize; i = i + 1) if (!stop && execBuffer.mask[i]) begin
@@ -251,11 +272,13 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
       Bit#(32) uid = execBuffer.uid[i];
 
       Bool rdy = True;
+      if (instr.isFpu && useFpu) rdy = False;
       if (instr.isSystem && useSys) rdy = False;
       if (instr.isMemAccess && useMem) rdy = False;
-      if (instr.isSystem && !system.exec.canEnter) rdy = False;
       if (instr.isMemAccess && !lsu.exec1.valid) rdy = False;
-      if (!instr.isMemAccess && !instr.isSystem && !alu[i].exec1.valid) rdy = False;
+      if (instr.isSystem && !system.exec.canEnter) rdy = False;
+      if (supportFloat && instr.isFpu && !fpu.exec1.valid) rdy = False;
+      if (!instr.isMemAccess && !instr.isFpu && !instr.isSystem && !alu[i].exec1.valid) rdy = False;
 
       if (!rdy) stop = True;
 
@@ -263,6 +286,9 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
         if (instr.isMemAccess) begin
           lsu.exec1.deq;
           useMem = True;
+        end else if (supportFloat && instr.isFpu) begin
+          fpu.exec1.deq;
+          useFpu = True;
         end else if (instr.isSystem) begin
           system.exec.enter(csrExec2, Machine);
           useSys = True;
@@ -299,6 +325,7 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
     Bool stop = False;
     Bool useMem = False;
     Bool useSys = False;
+    Bool useFpu = False;
     Super#(Bool) consumed = replicate(False);
 
     for (Integer i=0; i < supSize; i = i + 1) if (!stop && wbBuffer.mask[i]) begin
@@ -307,10 +334,12 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
       ArchReg rd = instr.rd;
 
       Bool rdy = True;
+      if (instr.isFpu && useFpu) rdy = False;
       if (instr.isSystem && useSys) rdy = False;
       if (instr.isMemAccess && useMem) rdy = False;
       if (instr.isMemAccess && !lsu.exec3.valid) rdy = False;
-      if (!instr.isMemAccess && !instr.isSystem && !alu[i].exec3.valid) rdy = False;
+      if (supportFloat && instr.isFpu && !fpu.exec3.valid) rdy = False;
+      if (!instr.isMemAccess && !instr.isFpu && !instr.isSystem && !alu[i].exec3.valid) rdy = False;
 
       if (!rdy) stop = True;
 
@@ -321,6 +350,10 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
           result = lsu.exec3.result;
           lsu.exec3.deq;
           useMem = True;
+        end else if (supportFloat && instr.isFpu) begin
+          result = fpu.exec3.result;
+          fpu.exec3.deq;
+          useFpu = True;
         end else if (instr.isSystem) begin
           result = csrExec3;
           useSys = True;
@@ -361,6 +394,7 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
     Bool stop = False;
     Bool useMem = False;
     Bool useSys = False;
+    Bool useFpu = False;
     Bit#(64) incrInstret = 0;
     Bit#(32) currentPc = commitPc;
     Bit#(32) instrCounter = instret;
@@ -378,14 +412,17 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
 
       let rdy = !(instr.isMemAccess && useMem);
 
-      if (!instr.isMemAccess && !instr.isSystem && !alu[i].exec2.valid) rdy = False;
+      if (!instr.isMemAccess && !instr.isSystem && !instr.isFpu && !alu[i].exec2.valid) rdy = False;
+      if (supportFloat && instr.isFpu && !fpu.exec2.valid) rdy = False;
       if (instr.isMemAccess && !lsu.exec2.valid) rdy = False;
       if (instr.isSystem && !system.exec.canDeq) rdy = False;
       if (instr.isSystem && useSys) rdy = False;
+      if (instr.isFpu && useFpu) rdy = False;
       if (!rdy) stop = True;
 
       let exception = alu[i].exec2.exception;
       let redirect = alu[i].exec2.flush;
+      let fflags = alu[i].exec2.fflags;
       let nextPc = alu[i].exec2.nextPc;
       let cause = alu[i].exec2.cause;
 
@@ -393,12 +430,22 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
         exception = lsu.exec2.exception;
         redirect = lsu.exec2.flush;
         nextPc = lsu.exec2.nextPc;
+        fflags = lsu.exec2.fflags;
         cause = lsu.exec2.cause;
+      end
+
+      if (supportFloat && instr.isFpu) begin
+        exception = fpu.exec2.exception;
+        redirect = fpu.exec2.flush;
+        nextPc = fpu.exec2.nextPc;
+        fflags = fpu.exec2.fflags;
+        cause = fpu.exec2.cause;
       end
 
       if (instr.isSystem) begin
         exception = system.exec.response.exception;
         redirect = system.exec.response.flush;
+        fflags = system.exec.response.fflags;
         cause = system.exec.response.cause;
         nextPc = system.exec.response.pc;
       end
@@ -438,6 +485,9 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
         if (instr.isMemAccess) begin
           lsu.exec2.deq(!exception && !flush);
           useMem = True;
+        end else if (supportFloat && instr.isFpu) begin
+          fpu.exec2.deq(!exception && !flush);
+          useFpu = True;
         end else if (instr.isSystem) begin
           csrExec3 <= system.exec.response.rd;
           system.exec.deq(!exception && !flush);
@@ -528,6 +578,7 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
     Bool stop = False;
     Bool useMem = False;
     Bool useSys = False;
+    Bool useFpu = False;
     Super#(Bool) consumed = replicate(False);
 
     for (Integer i=0; i < supSize; i = i + 1) if (!stop && dispatchBuffer.mask[i]) begin
@@ -537,17 +588,21 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
 
       ArchReg rs1 = instr.rs1;
       ArchReg rs2 = instr.rs2;
+      ArchReg rs3 = instr.rs3;
       ArchReg rd = instr.rd;
 
       // Check if we are ready to schedule the instruction
-      Bit#(32) op1 <- regFile.readPorts[2*i].request(rs1);
-      Bit#(32) op2 <- regFile.readPorts[2*i+1].request(rs2);
+      Bit#(32) op1 <- regFile.readPorts[3*i].request(rs1);
+      Bit#(32) op2 <- regFile.readPorts[3*i+1].request(rs2);
+      Bit#(32) op3 <- regFile.readPorts[3*i+2].request(rs3);
+      if (!supportFloat || rs3 == 0) op3 = 0;
       if (rs1 == 0) op1 = 0;
       if (rs2 == 0) op2 = 0;
 
       Bool rdy = True;
       Bool rdy1 = True;
       Bool rdy2 = True;
+      Bool rdy3 = True;
 
       Integer len = List::length(scoreboard);
       for (Integer j=0; j < len; j = j + 1) begin
@@ -560,20 +615,30 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
           op2 = validValue(d);
           rdy2 = isValid(d);
         end
+
+        if (supportFloat) begin
+          if (scoreboard[j].wget matches tagged Valid {.r, .d} &&& r != 0 && r == rs3) begin
+            op3 = validValue(d);
+            rdy3 = isValid(d);
+          end
+        end
       end
 
       for (Integer j=0; j < i; j = j + 1) if (dispatchBuffer.mask[j]) begin
         if (rs1 != 0 && rs1 == dispatchBuffer.instr[j].rd) rdy1 = False;
         if (rs2 != 0 && rs2 == dispatchBuffer.instr[j].rd) rdy2 = False;
+        if (rs3 != 0 && rs3 == dispatchBuffer.instr[j].rd) rdy3 = False;
         if (rd != 0 && rd == dispatchBuffer.instr[j].rd) rdy = False;
       end
 
-      if ((!rdy1 || !rdy2) && !useLateIssue) rdy = False;
-      if ((!rdy1 || !rdy2) && !supportLateIssue(instr.opcode) && useLateIssue) rdy = False;
+      if ((!rdy1 || !rdy2 || !rdy3) && !useLateIssue) rdy = False;
+      if ((!rdy1 || !rdy2 || !rdy3) && !supportLateIssue(instr.opcode) && useLateIssue) rdy = False;
 
+      if (supportFloat && !fpu.canEnter && instr.isFpu) rdy = False;
       if (!lsu.canEnter && instr.isMemAccess) rdy = False;
       if (useMem && instr.isMemAccess) rdy = False;
       if (useSys && instr.isSystem) rdy = False;
+      if (useFpu && instr.isFpu) rdy = False;
       if (!alu[i].canEnter) rdy = False;
       if (!rdy) stop = True;
 
@@ -592,9 +657,11 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
         );
 
         let aluReq = AluRequest{
+          frm: system.frm,
           instr: instr,
           rs1: op1,
           rs2: op2,
+          rs3: op3,
           pc: pc
         };
 
@@ -604,6 +671,9 @@ module mkCPU#(Bit#(32) hart, Bit#(8) isource, Bit#(8) dsource, Bit#(8) mmio_sour
         end else if (instr.isMemAccess) begin
           lsu.enter(aluReq, rdy1, rdy2);
           useMem = True;
+        end else if (supportFloat && instr.isFpu) begin
+          fpu.enter(aluReq, rdy1, rdy2);
+          useFpu = True;
         end else begin
           alu[i].enter(aluReq, rdy1, rdy2);
         end

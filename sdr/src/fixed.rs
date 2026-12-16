@@ -42,7 +42,9 @@ from_fixed32!(i8);
 impl fixed32 {
     /// Cosinus approximation using Taylor serie, this approximation is only valid for small values
     /// of `x`, we need to compute `x mod 2*PI` before calling this function
-    pub fn cos(x: fixed32) -> fixed32 {
+    pub fn taylor_cos(mut x: fixed32) -> fixed32 {
+        while x > PI { x -= fixed32::from(2) * PI; }
+        while x < -PI { x += fixed32::from(2) * PI; }
         let r =
             ONE -
             (x*x) / TWO +
@@ -54,7 +56,9 @@ impl fixed32 {
 
     /// Sinus approximation using Taylor serie, this approximation is only valid for small values
     /// of `x`, we need to compute `x mod 2*PI` before calling this function
-    pub fn sin(x: fixed32) -> fixed32 {
+    pub fn taylor_sin(mut x: fixed32) -> fixed32 {
+        while x > PI { x -= fixed32::from(2) * PI; }
+        while x < -PI { x += fixed32::from(2) * PI; }
         let r =
             x -
             (x*x*x) / fixed32::from(6) +
@@ -62,6 +66,28 @@ impl fixed32 {
 
         return r;
     }
+
+    pub fn cos(mut x: fixed32) -> fixed32 {
+        x = x.fmod(Self::two() * PI);
+        x = x*x;
+
+        let epsilon = Self{raw: 10};
+
+        let mut n = Self::zero();
+        let mut s = Self::one();
+        let mut t = Self::one();
+
+        while (t/s).abs() > epsilon {
+            n += Self::two();
+
+            t = -(t*x) / (n * (n-Self::one()));
+            s += t;
+        }
+
+        return s;
+    }
+
+    pub fn sin(x: fixed32) -> fixed32 { return fixed32::cos(PI/Self::two() - x); }
 
     pub fn raw(self) -> i32 {
         self.raw
@@ -75,6 +101,15 @@ impl fixed32 {
     pub fn one() -> Self { Self::from(1.0) }
     pub fn two() -> Self { Self::from(2.0) }
 
+    pub fn fmod(self: fixed32, y: fixed32) -> fixed32 {
+        let d = self / y;
+        return y * (d - d.floor());
+    }
+
+    pub fn floor(self) -> fixed32 {
+        return Self{raw: (self.raw / FIXED_SCALE as i32) * FIXED_SCALE as i32};
+    }
+
     pub fn min(x: fixed32, y: fixed32) -> fixed32 {
         if x < y { x } else { y }
     }
@@ -83,8 +118,8 @@ impl fixed32 {
         if x > y { x } else { y }
     }
 
-    pub fn abs(x: fixed32) -> fixed32 {
-        if x > ZERO { x } else { -x }
+    pub fn abs(self: fixed32) -> fixed32 {
+        if self > ZERO { self } else { -self }
     }
 
     /// `atan2` approximation using Remez algorithm, it use the fact that `atan(z) = pi/2 -
@@ -169,7 +204,7 @@ impl fixed32 {
 use core::fmt::*;
 impl Display for fixed32 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", (self.raw as f32) / FIXED_SCALE as f32)
+        write!(f, "{:.4}", (self.raw as f32) / FIXED_SCALE as f32)
     }
 }
 
@@ -252,5 +287,86 @@ impl core::ops::Div<fixed32> for fixed32 {
 impl core::ops::DivAssign for fixed32 {
     fn div_assign(&mut self, other: Self) {
         *self = *self / other;
+    }
+}
+
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(non_camel_case_types)]
+pub struct complex32 {
+    pub i: fixed32,
+    pub q: fixed32,
+}
+
+impl complex32 {
+    pub fn new(i: fixed32, q: fixed32) -> Self {
+        return Self{i, q};
+    }
+
+    pub fn conjugate(self) -> Self {
+        return Self::new(self.i, -self.q);
+    }
+}
+
+impl core::ops::Add for complex32 {
+    type Output = complex32;
+    fn add(self, y: complex32) -> complex32 {
+        return complex32{i: self.i + y.i, q: self.q + y.q};
+    }
+}
+
+impl core::ops::AddAssign for complex32 {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
+impl core::ops::Sub for complex32 {
+    type Output = complex32;
+    fn sub(self, y: complex32) -> complex32 {
+        return complex32{i: self.i - y.i, q: self.q - y.q};
+    }
+}
+
+impl core::ops::SubAssign for complex32 {
+    fn sub_assign(&mut self, other: Self) {
+        *self = *self - other;
+    }
+}
+
+impl core::ops::Mul for complex32 {
+    type Output = complex32;
+    fn mul(self, y: complex32) -> complex32 {
+        return complex32{i: self.i * y.i - self.q * y.q, q: self.i * y.q + self.q * y.i};
+    }
+}
+
+impl core::ops::MulAssign for complex32 {
+    fn mul_assign(&mut self, other: Self) {
+        *self = *self * other;
+    }
+}
+
+impl core::ops::Div for complex32 {
+    type Output = complex32;
+    fn div(self, y: complex32) -> complex32 {
+        let a = self * y.conjugate();
+        let x = y.i*y.i + y.q * y.q;
+        return complex32{i: a.i / x, q: a.q / x};
+    }
+}
+
+impl core::ops::DivAssign for complex32 {
+    fn div_assign(&mut self, other: Self) {
+        *self = *self / other;
+    }
+}
+
+
+impl core::ops::Neg for complex32 {
+    type Output = complex32;
+
+    fn neg(self: complex32) -> complex32 {
+        return Self{ i: -self.i, q: -self.q };
     }
 }

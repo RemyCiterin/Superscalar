@@ -2,7 +2,7 @@
 
 ![pipeline graph](doc/gen_pipeline_graph.svg)
 
-A superscalar RISC-V CPU implementing rv32ima_zicsr_zba_zbb supporting cache coherency.
+A superscalar RISC-V CPU implementing rv32imaf_zicsr_zba_zbb supporting cache coherency.
 
 # Current state
 
@@ -14,6 +14,9 @@ A superscalar RISC-V CPU implementing rv32ima_zicsr_zba_zbb supporting cache coh
     area/loss of frequency. It use a xor-based multi-ported register file.
 - Forwarding from the ALUs/LSU to the register read stage
 - Multiplication/Division (M extension)
+- Floating point extension: fflags/dynamic rounding mod are not implemented yet (same as mstatus
+    updates). Floating points tend to reduce the FMAX of the core (from 38 to 30MHz in single issue
+    mode on a ECP5-85f)
 - Division and `clz`, `cpop`, `ctz` operations are off-pipeline, because otherwise they are in the
     critical path, and are not frequent enough to be very interesting to pipeline on the benchmarks
     I use
@@ -39,8 +42,6 @@ A superscalar RISC-V CPU implementing rv32ima_zicsr_zba_zbb supporting cache coh
     throughput. Also the L1 cache buses are 32 bits each, so the 256 bits cache lines requires at
     least 8 cycles to evict (L1d only) + 8 cycles to refill, so using a wider bus may imrove the
     latency (so the number of pipeline stalls).
-- Floating points, maybe look at how to to an FMA because the one from bluespec have a very high
-    latency
 - `64` bits support
 - Better branch prediction
 - Implement pipelined mul/div/clz/ctz/cpop, currently multiplication is either implemented using a

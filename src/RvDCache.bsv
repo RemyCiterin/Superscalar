@@ -532,10 +532,22 @@ interface MmioController#(numeric type sizeW, numeric type sourceW, numeric type
   interface TLMaster#(32, 32, sizeW, sourceW, sinkW) master;
 endinterface
 
+`ifdef BSIM
+import "BDPI" function Action clear_graph();
+import "BDPI" function Action render_graph();
+import "BDPI" function Action draw_graph(Bit#(32) x, Bit#(32) y);
+`else
+function Action clear_graph() = noAction;
+function Action render_graph() = noAction;
+function Action draw_graph(Bit#(32) x, Bit#(32) y) = noAction;
+`endif
+
 module mkMmioController#(Bit#(sourceW) source) (MmioController#(sizeW, sourceW, sinkW));
   Fifo#(2, ChannelA#(32, 32, sizeW, sourceW, sinkW)) queueA <- mkFifo;
   Fifo#(2, ChannelD#(32, 32, sizeW, sourceW, sinkW)) queueD <- mkFifo;
   Reg#(Bool) idle[2] <- mkCReg(2, True);
+
+  Reg#(Bit#(32)) graph_x <- mkRegU;
 
   method canEnq = queueA.canEnq && idle[1];
 
@@ -552,6 +564,22 @@ module mkMmioController#(Bit#(sourceW) source) (MmioController#(sizeW, sourceW, 
     if (req.opcode == St && req.address == 'h10000000 && req.mask[0] == 1) begin
       $write("%c", req.data[7:0]);
       $fflush(stdout);
+    end
+
+    if (req.opcode == St && req.address == 'h10000004 && req.mask == '1) begin
+      clear_graph();
+    end
+
+    if (req.opcode == St && req.address == 'h10000008 && req.mask == '1) begin
+      render_graph();
+    end
+
+    if (req.opcode == St && req.address == 'h1000000C && req.mask == '1) begin
+      graph_x <= req.data;
+    end
+
+    if (req.opcode == St && req.address == 'h10000020 && req.mask == '1) begin
+      draw_graph(graph_x, req.data);
     end
 
     idle[1] <= False;

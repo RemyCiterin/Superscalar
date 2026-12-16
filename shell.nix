@@ -31,9 +31,11 @@ pkgs.mkShell {
     # RTL simulation
     pkgs.bluespec
     pkgs.verilator
-    pkgs.verilog
+    pkgs.iverilog
     pkgs.gtkwave
     izumi
+
+    pkgs.SDL2
 
     libizumi
     izumi
@@ -44,10 +46,13 @@ pkgs.mkShell {
     pkgs.trellis
     pkgs.icestorm
     pkgs.python313Packages.apycula
-    pkgsCross.buildPackages.gcc
+    #pkgsCross.buildPackages.gcc
     pkgs.openfpgaloader
 
-    pkgs.zig_0_12
+    pkgs.pkgsCross.riscv32-embedded.buildPackages.binutils
+    pkgs.pkgsCross.riscv32-embedded.buildPackages.gcc
+
+    #pkgs.zig_0_12
 
     # View dot files
     pkgs.xdot

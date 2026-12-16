@@ -5,6 +5,7 @@
 #![feature(alloc_layout_extra)]
 #![feature(get_mut_unchecked)]
 #![allow(dead_code)]
+#![feature(integer_sign_cast)]
 
 #[macro_use]
 extern crate alloc;
@@ -45,7 +46,7 @@ lazy_static!{
     static ref START : AtomicBool = AtomicBool::new(false);
 }
 
-
+use alloc::vec::Vec;
 
 /// Main program function
 #[no_mangle]
@@ -63,18 +64,77 @@ unsafe extern "C" fn machine_main() -> () {
     // Wait until all the shared ressources are initialized
     while !START.load(Ordering::Acquire) {}
 
-    use wifi::*;
-    let mut wave: [(fixed32, fixed32); 64] = [(ZERO,ZERO); 64];
+    let file = include_bytes!("samples.hex");
+    let mut samples: Vec<fixed32> = vec![];
 
-    for i in 0..64 {
-        wave[i].0 = fixed32::cos(PI*fixed32::from(2*i) / fixed32::from(64));
+    // Parse samples
+    for i in 0..file.len() / 3 {
+        let mut x = file[i*3];
+        let mut y = file[i*3+1];
+        x = if '0' as u8 <= x && x <= '9' as u8 { x - '0' as u8 } else { 10 + x - 'a' as u8 };
+        y = if '0' as u8 <= y && y <= '9' as u8 { y - '0' as u8 } else { 10 + y - 'a' as u8 };
+        let z: i8 = (16*x + y).cast_signed();
+
+        samples.push(fixed32::from_raw((z as i32) * 256));
     }
 
-    let fft = fft64(&wave);
+    use wifi::*;
+
+    let mut phase: usize = 0;
+    let sample_rate = 44100;
+    let frequency = 2000;
+
+    let mut synchronizer = synchronisation::Synchronizer::new();
+
+    let mut accumulated = vec![];
+
+    for i in 0..samples.len() / 200 {
+        let mut acc: complex32 = complex32::new(ZERO,ZERO);
+
+        for j in 0..200 {
+            let sample = samples[i*200+j];
+            let clk: complex32;
+            phase =
+                if phase + frequency >= sample_rate { phase + frequency - sample_rate }
+                else { phase + 2000 };
+
+            if 4 * phase < 1 * sample_rate { clk = complex32::new(ONE,ONE); }
+            else if 4 * phase < 2 * sample_rate { clk = complex32::new(-ONE,ONE); }
+            else if 4 * phase < 3 * sample_rate { clk = complex32::new(-ONE,-ONE); }
+            else { clk = complex32::new(ONE,-ONE); }
+            acc += complex32::new(sample,ZERO) * clk;
+        }
+
+        let scale = complex32::new(fixed32::from(16), ZERO);
+        accumulated.push(acc / scale);
+        let symbol_opt = synchronizer.push(acc / scale);
+
+        if let Some(symbol) = symbol_opt {
+            let demapped = mapping::demapping(RATE_6MBPS, &symbol);
+            let mut deinterleaved: Vec<[bool;48]> = Vec::new();
+
+            interleaving::deinterleave(RATE_6MBPS, demapped, &mut deinterleaved);
+
+            for buf in deinterleaved.iter() {
+                for b in buf.iter() {
+                    print!("{:b}", if *b {1} else {0});
+                }
+            }
+            println!();
+        }
+    }
+
+    let mut wave: [complex32; 64] = [complex32::new(ZERO,ZERO); 64];
 
     for i in 0..64 {
-        let rel = fft[i].0.raw() as f32 / 65536.0;
-        let img = fft[i].1.raw() as f32 / 65536.0;
+        wave[i].i = fixed32::cos(PI*fixed32::from(2*i) / fixed32::from(64));
+    }
+
+    let fft = fft::fft64(&wave, false);
+
+    for i in 0..64 {
+        let rel = fft[i].i.raw() as f32 / 65536.0;
+        let img = fft[i].q.raw() as f32 / 65536.0;
         println!("rel: {} img: {}", rel, img);
     }
 
